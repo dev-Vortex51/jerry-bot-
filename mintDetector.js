@@ -20,6 +20,22 @@ const MINT_PATTERNS = [
   /minting.*live/i,
 ];
 
+const PUBLIC_MINT_PATTERNS = [
+  /\bpublic mint\b/i,
+  /\bmint\s+is\s+live\b/i,
+  /\blive mint\b/i,
+  /\bopen mint\b/i,
+  /\bopen edition\b/i,
+];
+
+const ALLOWLIST_PATTERNS = [
+  /\ballowlist\b/i,
+  /\bwhitelist\b/i,
+  /\bpresale\b/i,
+  /\bwl\s*mint\b/i,
+  /\bprivate mint\b/i,
+];
+
 const KNOWN_PLATFORMS = {
   "manifold.xyz": { name: "Manifold", gas: "moderate" },
   "zora.co": { name: "Zora", gas: "low (L2)" },
@@ -37,16 +53,33 @@ const KNOWN_PLATFORMS = {
 export function detectMintLink(text) {
   const urlMatches = text.match(/https?:\/\/[^\s]+/gi) || [];
   const mintLinks = [];
+  const stage = detectMintStage(text);
 
   for (const url of urlMatches) {
     const isMint = MINT_PATTERNS.some((pattern) => pattern.test(url));
     if (isMint) {
       const platform = getPlatformInfo(url);
-      mintLinks.push({ url, platform });
+      mintLinks.push({ url, platform, stage });
     }
   }
 
   return mintLinks.length > 0 ? mintLinks : null;
+}
+
+function detectMintStage(text) {
+  if (PUBLIC_MINT_PATTERNS.some((pattern) => pattern.test(text))) {
+    return "public";
+  }
+  if (ALLOWLIST_PATTERNS.some((pattern) => pattern.test(text))) {
+    return "allowlist";
+  }
+  return "unspecified";
+}
+
+function formatMintStage(stage) {
+  if (stage === "public") return "Public";
+  if (stage === "allowlist") return "Allowlist / Presale";
+  return "Not specified";
 }
 
 function getPlatformInfo(url) {
@@ -63,10 +96,11 @@ function getPlatformInfo(url) {
  */
 export function formatMintAlert(mintLinks) {
   if (mintLinks.length === 1) {
-    const { url, platform } = mintLinks[0];
+    const { url, platform, stage } = mintLinks[0];
     return (
       `🧁 *Mint Link Detected!*\n\n` +
       `📍 Platform: *${platform.name}*\n` +
+      `🎟 Mint Type: ${formatMintStage(stage)}\n` +
       `⛽ Gas: ${platform.gas}\n` +
       `🔗 [Open Mint Page](${url})\n\n` +
       `⚠️ *Safety check before minting:*\n` +
@@ -78,8 +112,8 @@ export function formatMintAlert(mintLinks) {
   }
 
   const lines = mintLinks.map(
-    ({ url, platform }, i) =>
-      `${i + 1}. *${platform.name}* — [Link](${url}) | Gas: ${platform.gas}`
+    ({ url, platform, stage }, i) =>
+      `${i + 1}. *${platform.name}* — [Link](${url}) | ${formatMintStage(stage)} | Gas: ${platform.gas}`
   );
 
   return (

@@ -34,6 +34,20 @@ export function isSolanaAddress(address) {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address);
 }
 
+export function extractEVMAddress(text) {
+  if (!text) return null;
+  const match = text.match(/0x[a-fA-F0-9]{40}/);
+  return match ? match[0] : null;
+}
+
+export function extractWalletForMintImport(text) {
+  if (!text) return null;
+  if (!/\b(my wallet|wallet|import wallet|use wallet)\b/i.test(text)) {
+    return null;
+  }
+  return extractEVMAddress(text);
+}
+
 export function sanitizeInput(text) {
   // Remove any HTML/script injection attempts
   return text.replace(/<[^>]*>/g, "").trim().slice(0, 500);

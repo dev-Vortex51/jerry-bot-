@@ -3,7 +3,15 @@ import { askClaude, clearHistory } from "./claude.js";
 import { collectWallet, getWallet, getAllWallets, exportCSV } from "./walletStore.js";
 import { trackWallet, untrackWallet, getRecentTxns, formatTx, SUPPORTED_CHAINS } from "./tracker.js";
 import { detectMintLink, formatMintAlert } from "./mintDetector.js";
-import { isRateLimited, isAdmin, isValidEVMAddress, sanitizeInput, looksLikeScam } from "./security.js";
+import {
+  isRateLimited,
+  isAdmin,
+  isValidEVMAddress,
+  sanitizeInput,
+  looksLikeScam,
+  extractEVMAddress,
+  extractWalletForMintImport,
+} from "./security.js";
 
 const stoppedUsers = new Set();
 
@@ -67,7 +75,28 @@ export function startDiscordBot() {
     const isDM = !message.guild;
     const isCmd = content.startsWith("!jerry");
 
-    if (!isMentioned && !isDM && !isCmd) return;
+    if (!isMentioned && !isDM && !isCmd) {
+      const sanitizedGeneral = sanitizeInput(content);
+
+      if (looksLikeScam(sanitizedGeneral)) {
+        return message.reply(
+          `🚨 **Scam Alert!**\nThis message matches known phishing patterns.\n\n⚠️ Never connect your wallet to unknown sites.`
+        );
+      }
+
+      const mintLinks = detectMintLink(sanitizedGeneral);
+      if (mintLinks) {
+        let reply = formatMintAlert(mintLinks);
+        const importAddress = extractWalletForMintImport(sanitizedGeneral);
+        if (importAddress) {
+          collectWallet(userId, username, importAddress, "discord");
+          reply += `\n\n✅ **Wallet imported from mint message:**\n\`${importAddress}\``;
+        }
+        return message.reply(reply);
+      }
+
+      return;
+    }
 
     // Strip prefix/mention
     let text = content
@@ -83,6 +112,7 @@ export function startDiscordBot() {
         `👋 Hey! I'm **Jerry** — your Web3 assistant for the TMM community.\n\n` +
         `**Commands:**\n` +
         `\`!jerry collect 0xAddress\` — Submit wallet\n` +
+        `\`!jerry mint <url> [wallet]\` — Analyze mint link\n` +
         `\`!jerry track 0xAddress eth\` — Track transactions\n` +
         `\`!jerry txns 0xAddress eth\` — Recent transactions\n` +
         `\`!jerry untrack 0xAddress\` — Stop tracking\n` +
@@ -114,6 +144,7 @@ export function startDiscordBot() {
         `\`!jerry start\` — Start Jerry\n` +
         `\`!jerry stop\` — Pause Jerry\n` +
         `\`!jerry collect 0xAddress\` — Submit your wallet\n` +
+        `\`!jerry mint <url> [wallet]\` — Analyze mint link\n` +
         `\`!jerry mywallet\` — View your wallet\n` +
         `\`!jerry track 0xAddr chain\` — Track wallet\n` +
         `\`!jerry untrack 0xAddr\` — Stop tracking\n` +
@@ -140,6 +171,36 @@ export function startDiscordBot() {
       return message.reply(
         `✅ Wallet collected!\n**User:** ${username}\n**Address:** \`${address}\``
       );
+    }
+
+    // ── mint ──────────────────────────────────────────────────────────
+    if (text.startsWith("mint")) {
+      const input = text.replace(/^mint\b/i, "").trim();
+      if (!input) {
+        return message.reply(
+          "Usage: `!jerry mint https://mint.fun/drop` or `!jerry mint https://mint.fun/drop wallet 0xYourWallet`"
+        );
+      }
+
+      const sanitizedMint = sanitizeInput(input);
+      const mintLinks = detectMintLink(sanitizedMint);
+      if (!mintLinks) {
+        return message.reply("❌ I couldn't find a mint URL in that message.");
+      }
+
+      let reply = formatMintAlert(mintLinks);
+      const walletAddress = extractEVMAddress(sanitizedMint);
+      if (walletAddress) {
+        collectWallet(userId, username, walletAddress, "discord");
+        reply += `\n\n✅ **Wallet imported from mint message:**\n\`${walletAddress}\``;
+      } else {
+        const existing = getWallet(userId);
+        if (existing) {
+          reply += `\n\n💼 **Wallet on file:**\n\`${existing.address}\``;
+        }
+      }
+
+      return message.reply(reply);
     }
 
     // ── mywallet ──────────────────────────────────────────────────────
@@ -239,7 +300,14 @@ export function startDiscordBot() {
 
     const mintLinks = detectMintLink(sanitized);
     if (mintLinks) {
-      return message.reply(formatMintAlert(mintLinks));
+      let reply = formatMintAlert(mintLinks);
+      const importAddress = extractWalletForMintImport(sanitized);
+      if (importAddress) {
+        collectWallet(userId, username, importAddress, "discord");
+        reply += `\n\n✅ **Wallet imported from mint message:**\n\`${importAddress}\``;
+      }
+
+      return message.reply(reply);
     }
 
     // ── AI Chat fallback ──────────────────────────────────────────────

@@ -3,7 +3,15 @@ import { askClaude, clearHistory } from "./claude.js";
 import { collectWallet, getWallet, getAllWallets, exportCSV } from "./walletStore.js";
 import { trackWallet, untrackWallet, getTrackedWallets, getRecentTxns, formatTx, SUPPORTED_CHAINS } from "./tracker.js";
 import { detectMintLink, formatMintAlert } from "./mintDetector.js";
-import { isRateLimited, isAdmin, isValidEVMAddress, sanitizeInput, looksLikeScam } from "./security.js";
+import {
+  isRateLimited,
+  isAdmin,
+  isValidEVMAddress,
+  sanitizeInput,
+  looksLikeScam,
+  extractEVMAddress,
+  extractWalletForMintImport,
+} from "./security.js";
 
 // Track which users have used /stop
 const stoppedUsers = new Set();
@@ -31,6 +39,7 @@ export function startTelegramBot() {
       `👋 Hey! I'm *Jerry* — your Web3 assistant for the TMM community.\n\n` +
       `Here's what I can do:\n` +
       `💼 /collect — Submit your wallet address\n` +
+      `🧁 /mint — Analyze public mint links\n` +
       `🔍 /track — Track wallet transactions\n` +
       `📋 /wallets — View collected wallets (admin)\n` +
       `⏹ /stop — Pause my responses\n` +
@@ -56,6 +65,8 @@ export function startTelegramBot() {
       `*/stop* — Pause Jerry\n` +
       `*/collect [address]* — Submit your wallet\n` +
       `  Example: \`/collect 0xYourWalletHere\`\n\n` +
+      `*/mint [url] [wallet]* — Analyze mint link\n` +
+      `  Example: \`/mint https://mint.fun/drop wallet 0xABC...\`\n\n` +
       `*/track [address] [chain]* — Track a wallet\n` +
       `  Example: \`/track 0xABC... eth\`\n` +
       `  Chains: eth, bsc, polygon, base, arbitrum\n\n` +
@@ -123,6 +134,50 @@ export function startTelegramBot() {
       `*Your Wallet on File*\n\n💼 \`${entry.address}\`\n📅 Submitted: ${new Date(entry.collectedAt).toDateString()}`,
       { parse_mode: "Markdown" }
     );
+  });
+
+  // ── /mint [url] [wallet] ───────────────────────────────────────────────
+  bot.onText(/\/mint(.*)/, async (msg, match) => {
+    const userId = String(msg.from.id);
+    const username = msg.from.username || msg.from.first_name || userId;
+    const input = (match?.[1] || "").trim();
+
+    if (!input) {
+      return bot.sendMessage(
+        msg.chat.id,
+        `Usage:\n\`/mint https://mint.fun/drop\`\n\`/mint https://mint.fun/drop wallet 0xYourWallet\``,
+        { parse_mode: "Markdown" }
+      );
+    }
+
+    const sanitized = sanitizeInput(input);
+    const mintLinks = detectMintLink(sanitized);
+
+    if (!mintLinks) {
+      return bot.sendMessage(
+        msg.chat.id,
+        `❌ I couldn't find a mint URL in that message.\nSend a direct mint link and I will analyze it.`,
+        { parse_mode: "Markdown" }
+      );
+    }
+
+    const walletAddress = extractEVMAddress(sanitized);
+    let reply = formatMintAlert(mintLinks);
+
+    if (walletAddress) {
+      collectWallet(userId, username, walletAddress, "telegram");
+      reply += `\n\n✅ *Wallet imported from mint message:*\n\`${walletAddress}\``;
+    } else {
+      const existing = getWallet(userId);
+      if (existing) {
+        reply += `\n\n💼 *Wallet on file:*\n\`${existing.address}\``;
+      }
+    }
+
+    return bot.sendMessage(msg.chat.id, reply, {
+      parse_mode: "Markdown",
+      disable_web_page_preview: true,
+    });
   });
 
   // ── /track [address] [chain] ──────────────────────────────────────────
@@ -239,6 +294,7 @@ export function startTelegramBot() {
     if (!msg.text || msg.text.startsWith("/")) return;
 
     const userId = String(msg.from.id);
+    const username = msg.from.username || msg.from.first_name || userId;
     const chatId = msg.chat.id;
 
     // Stopped check
@@ -264,7 +320,14 @@ export function startTelegramBot() {
     // Auto mint detection
     const mintLinks = detectMintLink(text);
     if (mintLinks) {
-      return bot.sendMessage(chatId, formatMintAlert(mintLinks), {
+      let reply = formatMintAlert(mintLinks);
+      const importAddress = extractWalletForMintImport(text);
+      if (importAddress) {
+        collectWallet(userId, username, importAddress, "telegram");
+        reply += `\n\n✅ *Wallet imported from mint message:*\n\`${importAddress}\``;
+      }
+
+      return bot.sendMessage(chatId, reply, {
         parse_mode: "Markdown",
         disable_web_page_preview: true,
       });
